@@ -346,7 +346,7 @@ const Sfx = {
     for (let i = 0; i < len; i++) { s = (Math.imul(s, 1103515245) + 12345) | 0; d[i] = (s >>> 8 & 0xffff) / 32768 - 1; }
   },
   ensure() {
-    if (this.muted) return false;
+    if (this.muted || gameStopped()) return false;
     try {
       if (this.ctx && this.ctx.state === 'closed') { this.ctx = null; this.primed = false; }
       if (!this.ctx) { const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return false; this.init(new AC()); }
@@ -366,8 +366,14 @@ const Sfx = {
     if (this.ctx && this.master) { const n = this.ctx.currentTime; this.master.gain.cancelScheduledValues(n); this.master.gain.setTargetAtTime(m ? .0001 : .9, n, .012); }
     if (m) this.hushSpeech();
   },
-  suspend() { this.hushSpeech(); try { if (this.ctx && this.ctx.state === 'running') this.ctx.suspend(); } catch (_) {} },
-  resume() { if (!this.muted && this.ctx) this.ensure(); },
+  suspend() {
+    this.hushSpeech();
+    if (this.ctx && this.ctx.state !== 'closed') this.ctx.suspend().catch(() => {});
+  },
+  resume() {
+    // 빠른 화면 전환에서는 앞선 suspend 요청이 아직 처리 중일 수 있다.
+    if (!gameStopped() && !this.muted && this.ctx && this.ctx.state !== 'closed') this.ctx.resume().catch(() => {});
+  },
   get now() { return this.ctx.currentTime + .004; },
   throttle(key, gap) { const n = this.ctx.currentTime; if (n - (this.last[key] || -9) < gap) return false; this.last[key] = n; return true; },
 
@@ -4315,6 +4321,8 @@ Sfx.muted = store.get('gidaegi-muted', '0') === '1';
 el.sound.classList.toggle('muted', Sfx.muted);
 
 let cssW = 0, cssH = 0, lastTime = performance.now(), acc = 0, paused = false, hidden = document.hidden, bubbleOn = false;
+function screenUnavailable() { return hidden || document.hidden || view.lost; }
+function gameStopped() { return paused || screenUnavailable(); }
 let hintText = '', hintUntil = 0, tutorial = !game.learned, glOk = true;
 // 마우스·키보드로 하는 기기에서는 처음 하는 사람용 안내의 ◀ ▶ 를 ← → 키로 바꿔 쓴다
 const KEYS = matchMedia('(hover: hover) and (pointer: fine)').matches;
@@ -4332,7 +4340,7 @@ catch (err) {
 function resize() {
   const r = el.stage.getBoundingClientRect();
   cssW = Math.max(1, r.width); cssH = Math.max(1, r.height);
-  if (glOk) {
+  if (glOk && !view.lost) {
     view.resize(cssW, cssH, Math.min(window.devicePixelRatio || 1, QUALITY[Math.min(quality, QUALITY.length - 1)]));
     // 가로 화면 타이틀: 제목이 왼쪽에 있으니 주인공을 오른쪽으로
     view.introPan = cssW > cssH ? -view.viewW * .2 : 0;
@@ -4347,21 +4355,26 @@ addEventListener('orientationchange', () => setTimeout(resize, 120), { passive: 
 function soundLabel() { const l = Sfx.muted ? '소리 켜기' : '소리 끄기'; el.sound.setAttribute('aria-label', l); el.sound.title = l; }
 soundLabel();
 el.sound.addEventListener('click', () => {
+  if (gameStopped()) return;
   Sfx.setMuted(!Sfx.muted); el.sound.classList.toggle('muted', Sfx.muted); soundLabel(); store.set('gidaegi-muted', Sfx.muted ? '1' : '0');
   if (!Sfx.muted) { Sfx.unlock(); Sfx.ui(); if (game.state !== 'intro') Sfx.ambient(true); } else Sfx.ambient(false);
 });
-for (const type of ['pointerdown', 'touchstart', 'keydown']) document.addEventListener(type, () => { if (!paused && !hidden) Sfx.unlock(); }, { capture: true, passive: true });
+for (const type of ['pointerdown', 'touchstart', 'keydown']) document.addEventListener(type, () => Sfx.unlock(), { capture: true, passive: true });
 
 /* ---- 조작 ---- */
 const holds = new Map();                                   // 누르고 있으면 조금 뒤부터 이어서 눌린다
 function press(dir, key) {
-  if (paused || (game.state !== 'playing' && game.state !== 'rage')) return;
+  if (gameStopped() || (game.state !== 'playing' && game.state !== 'rage')) return;
   if (!game.tap(dir)) return;
   flashPad(dir);
   if (game.state === 'rage') splash(dir);
   release(key);
   const h = { timer: 0 };
-  h.timer = setTimeout(function again() { if (!paused && game.tap(dir)) flashPad(dir); h.timer = setTimeout(again, 135); }, 250);
+  h.timer = setTimeout(function again() {
+    if (holds.get(key) !== h || gameStopped()) return;
+    if (game.tap(dir)) flashPad(dir);
+    h.timer = setTimeout(again, 135);
+  }, 250);
   holds.set(key, h);
 }
 function release(key) { const h = holds.get(key); if (h) { clearTimeout(h.timer); holds.delete(key); } }
@@ -4379,7 +4392,7 @@ for (const type of ['pointerup', 'pointercancel', 'pointerleave']) el.stage.addE
 for (const type of ['touchstart', 'touchmove', 'touchend']) el.stage.addEventListener(type, e => { if (!e.target.closest('button, a')) e.preventDefault(); }, { passive: false });
 for (const type of ['contextmenu', 'dragstart', 'selectstart', 'gesturestart', 'dblclick']) document.addEventListener(type, e => e.preventDefault());
 addEventListener('keydown', e => {
-  if (view.lost) return;
+  if (screenUnavailable()) return;
   if (e.repeat) { if (e.key.startsWith('Arrow') || e.key === ' ') e.preventDefault(); return; }
   const k = e.key.toLowerCase();
   if (k === 'arrowleft' || k === 'a') { e.preventDefault(); press(-1, 'k-'); }
@@ -4422,7 +4435,8 @@ function bang() { el.pads.classList.remove('bang'); void el.pads.offsetWidth; el
 
 /* ---- 시작 / 끝 ---- */
 function startGame() {
-  if (!glOk) return;
+  if (!glOk || gameStopped()) return;
+  Sfx.unlock(); Sfx.primeSpeech();
   Sfx.hushSpeech();
   releaseAll(); setBubble(false);
   if (game.state === 'gameover') game.peds = [];
@@ -4438,8 +4452,8 @@ function startGame() {
   lastTime = performance.now(); acc = 0;
   enterApp();
 }
-el.start.addEventListener('click', () => { Sfx.unlock(); Sfx.primeSpeech(); startGame(); });
-el.restart.addEventListener('click', () => { Sfx.unlock(); Sfx.primeSpeech(); startGame(); });
+el.start.addEventListener('click', startGame);
+el.restart.addEventListener('click', startGame);
 try { if (window.speechSynthesis) window.speechSynthesis.getVoices(); } catch (_) {}
 
 function showResult() {
@@ -4539,35 +4553,45 @@ function ambientSounds(dt) {
 }
 
 /* ---- 멈춤 / 백그라운드 ---- */
-function setPaused(on) {
-  if (paused === on || (on && !pausable())) return;
-  paused = on;
+function interruptPlay() {
   releaseAll();
+  if (game.rage) game.rage.queue = 0;
+  acc = 0;
+  Sfx.suspend();
+}
+function setPaused(on) {
+  if (paused === on || (on ? !pausable() : screenUnavailable())) return;
+  paused = on;
   el.pause.classList.toggle('hidden', !on);
   el.pauseButton.hidden = on;
   el.sound.disabled = on;
   if (on) {
-    Sfx.suspend();
-    if (!hidden) el.resume.focus({ preventScroll: true });
+    interruptPlay();
+    if (!screenUnavailable()) el.resume.focus({ preventScroll: true });
   } else {
     Sfx.resume();
     lastTime = performance.now(); acc = 0;
     el.pauseButton.focus({ preventScroll: true });
   }
 }
-el.pauseButton.addEventListener('click', () => setPaused(true));
+el.pauseButton.addEventListener('click', () => { if (!screenUnavailable()) setPaused(true); });
 el.resume.addEventListener('click', () => { setPaused(false); Sfx.unlock(); });
 el.reload.addEventListener('click', () => location.reload());
 function onHide() {
   hidden = true;
   if (pausable() && !paused) setPaused(true);
-  else { releaseAll(); Sfx.suspend(); }
+  else interruptPlay();
+}
+function resumeVisibleScreen() {
+  if (screenUnavailable()) return;
+  lastTime = performance.now(); acc = 0;
+  if (paused) el.resume.focus({ preventScroll: true });
+  else Sfx.resume();
 }
 function onShow() {
-  hidden = false; lastTime = performance.now(); acc = 0;
-  if (!paused) Sfx.resume();
-  if (glOk && view.lost) el.lost.classList.remove('hidden');
-  else if (paused) el.resume.focus({ preventScroll: true });
+  hidden = false;
+  if (view.lost) el.lost.classList.remove('hidden');
+  else resumeVisibleScreen();
 }
 document.addEventListener('visibilitychange', () => (document.hidden ? onHide() : onShow()));
 addEventListener('pagehide', onHide);
@@ -4586,22 +4610,30 @@ let inApp = false;
 function enterApp() { if (inApp) return; inApp = true; try { history.pushState({ gidaegi: 1 }, ''); } catch (_) {} }
 addEventListener('popstate', () => {
   if (!inApp) return;
-  const st = game.state;
-  if (!paused && pausable()) { setPaused(true); try { history.pushState({ gidaegi: 1 }, ''); } catch (_) {} return; }
+  if (screenUnavailable() || (!paused && pausable())) {
+    if (!screenUnavailable()) setPaused(true);
+    try { history.pushState({ gidaegi: 1 }, ''); } catch (_) {}
+    return;
+  }
   inApp = false; toTitle();
 });
 
 /* ---- 화면(WebGL) 끊김 / 복구 ---- */
 if (glOk) {
+  let lostNoticeTimer;
   el.canvas.addEventListener('webglcontextlost', e => {
     e.preventDefault(); view.lost = true;
-    setTimeout(() => { if (view.lost && !document.hidden) el.lost.classList.remove('hidden'); }, 3000);
+    interruptPlay();
+    lostNoticeTimer = setTimeout(() => { if (view.lost && !document.hidden) el.lost.classList.remove('hidden'); }, 3000);
   });
   el.canvas.addEventListener('webglcontextrestored', () => {
+    clearTimeout(lostNoticeTimer);
     view.lost = false; el.lost.classList.add('hidden');
     for (const sc of [view.scene, Boo.scene]) sc.traverse(o => { if (o.material) { const ms = Array.isArray(o.material) ? o.material : [o.material]; for (const m of ms) { m.needsUpdate = true; if (m.map) m.map.needsUpdate = true; } } });
     view.renderer.shadowMap.needsUpdate = true; view.chipDirty = true;
     view.w = 0; resize();
+    if (!gameStopped()) view.render(0);
+    resumeVisibleScreen();
   });
 }
 
@@ -4610,18 +4642,16 @@ let manual = false;                                        // 시험할 때는 �
 let slowmo = 0;                                            // 돌이킬 수 없게 기운 순간 잠깐 느리게
 function buzz(pattern) { try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (_) {} }
 function tick(dt) {
-  if (paused) return;
-  if (!view.lost) {
-    if (slowmo > 0) { slowmo = Math.max(0, slowmo - dt); dt *= lerp(1, .45, smooth(slowmo / .12)); }
-    acc += dt; let n = 0;
-    while (acc >= CFG.STEP && n < 8) { game.step(CFG.STEP); acc -= CFG.STEP; n++; }
-    if (n === 8) acc = 0;
-    dispatch();
-    ambientSounds(dt);
-    updateHint();
-    updatePads();
-  }
-  view.render(view.lost ? 0 : dt);
+  if (gameStopped()) return;
+  if (slowmo > 0) { slowmo = Math.max(0, slowmo - dt); dt *= lerp(1, .45, smooth(slowmo / .12)); }
+  acc += dt; let n = 0;
+  while (acc >= CFG.STEP && n < 8) { game.step(CFG.STEP); acc -= CFG.STEP; n++; }
+  if (n === 8) acc = 0;
+  dispatch();
+  ambientSounds(dt);
+  updateHint();
+  updatePads();
+  view.render(dt);
   if (bubbleOn) {
     const p = view.headScreen();
     el.bubble.style.left = clamp(p.x, 76, cssW - 76) + 'px';
