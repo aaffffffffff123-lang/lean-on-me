@@ -327,7 +327,19 @@ const GameLanguage = (() => {
     @media(max-width:500px){html[lang="en"] #hud{left:calc(50% - 19px);font-size:clamp(.7rem,3.5vw,1rem)}}
     @media(orientation:portrait){#intro{padding-top:max(calc(var(--sat) + 54px),7vh)}}
     @media(orientation:landscape) and (max-height:500px){#intro .language-choice{top:auto;bottom:calc(var(--sab) + 12px)}}
-  </style>
+  
+@supports not (inset: 0) {
+  #game, #scene, #game::after, .overlay, .pad .water, .pad .water::before {
+    top: 0; right: 0; bottom: 0; left: 0;
+  }
+  #pads {
+    top: auto; right: 0; bottom: 0; left: 0;
+  }
+  #pads.bang .pad::after {
+    top: -4px; right: -4px; bottom: -4px; left: -4px;
+  }
+}
+</style>
 </head>
 <body>
   <main id="game" data-aria="name" aria-label="기대기">
